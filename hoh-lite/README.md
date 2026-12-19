@@ -43,5 +43,56 @@ check this manifest before comparing a run with the paper's results.
 Choose another profile in `configs/harnesses/` to use a different harness or
 model. For a new benchmark or real project, add an adapter to the registry.
 
+## Pi with DeepSeek, Kimi, or MiniMax
+
+The `pi` harness supports three provider routes:
+
+| Route | Models | Credentials |
+| :--- | :--- | :--- |
+| `pjlab` | `minimax-m3` | `PJLAB_API_KEY` / `PJLAB_API_KEY_FILE`, optional `PJLAB_BASE_URL` |
+| `deepseek` | `deepseek-v4-flash`, `deepseek-v4-pro`, or any model ID | `DEEPSEEK_API_KEY` / `DEEPSEEK_API_KEY_FILE`, optional `DEEPSEEK_BASE_URL` |
+| `kimi` | `kimi-k3`, `kimi-k3.1-pro`, `kimi-for-coding`, or any model ID | `KIMI_API_KEY` (or `MOONSHOT_API_KEY`) and optional `KIMI_BASE_URL` / `MOONSHOT_BASE_URL` |
+
+Install the pinned Pi CLI:
+
+```bash
+npm install -g @mariozechner/pi-coding-agent@0.80.10
+pi --version
+```
+
+The provider is inferred from the model ID or can be forced with
+`GAMELOOP_PI_PROVIDER=pjlab|deepseek|kimi`. Put the credentials in `.env`:
+
+```env
+DEEPSEEK_API_KEY=...
+KIMI_API_KEY=...
+# Optional endpoint overrides, for example:
+# DEEPSEEK_BASE_URL=https://api.deepseek.com
+# KIMI_BASE_URL=https://api.kimi.com/coding/v1
+```
+
+Run with one of the bundled configs:
+
+```bash
+gameloop --config configs/harnesses/pi-deepseek-v4-flash.json \
+  --bench /path/to/gamecraft-bench --task tasks/<task-slug> \
+  --run-id pi-deepseek-1 --no-codex-login
+
+gameloop --config configs/harnesses/pi-kimi-k3.json \
+  --bench /path/to/gamecraft-bench --task tasks/<task-slug> \
+  --run-id pi-kimi-1 --no-codex-login
+
+gameloop --config configs/harnesses/pi-deepseek-kimi.json \
+  --bench /path/to/gamecraft-bench --task tasks/<task-slug> \
+  --run-id pi-mixed-1 --no-codex-login
+```
+
+The Pi adapter exposes only the `read`, `bash`, `edit`, and `write` tools, so
+its configs disable `godot_mcp`. The mixed config uses DeepSeek for the planner
+and Kimi for development and testing; these bundled configs omit
+`experiment_id` so roles can use different models. If you do not have a Codex
+login, pass `--no-codex-login` and configure a vision-capable verifier judge,
+for example `GAMECRAFT_BENCH_JUDGE=kimi` (see `.env.example`).
+
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) ·
 [Apache-2.0 License](LICENSE)

@@ -16,12 +16,28 @@ from gameloop.harnesses.deepseek import (
     MINIMAL_PRESET_SHA256,
     validate_minimal_bundle,
 )
+from gameloop.harnesses.providers import PI_PROVIDER_IDS, pi_provider_base_url
 
 
 EXPECTED = {
     "codex": ("codex", None, "gpt-5.5"),
     "opencode": ("opencode", "1.14.30", "deepseek-v4-pro"),
-    "pi": ("pi", "0.80.10", "minimax-m3"),
+}
+
+PI_EXPECTED_VERSION = "0.80.10"
+PI_PROVIDER_CREDENTIALS = {
+    "pjlab": (
+        ("PJLAB_API_KEY",),
+        ("PJLAB_API_KEY_FILE",),
+    ),
+    "deepseek": (
+        ("DEEPSEEK_API_KEY",),
+        ("DEEPSEEK_API_KEY_FILE",),
+    ),
+    "kimi": (
+        ("KIMI_API_KEY", "MOONSHOT_API_KEY"),
+        ("KIMI_API_KEY_FILE", "MOONSHOT_API_KEY_FILE"),
+    ),
 }
 
 
@@ -55,20 +71,6 @@ def _cli_check(harness: str, env: dict[str, str]) -> dict[str, Any]:
             credentials[name] = "set" if present else "missing"
             if not present:
                 credential_errors.append(f"{name} is missing")
-    elif harness == "pi":
-        key_file_value = env.get("PJLAB_API_KEY_FILE", "").strip()
-        key_file = Path(key_file_value).expanduser() if key_file_value else None
-        has_key = bool(env.get("PJLAB_API_KEY", "").strip()) or bool(
-            key_file and key_file.is_file() and key_file.stat().st_size
-        )
-        credentials["PJLAB_API_KEY"] = "set" if has_key else "missing"
-        credentials["PJLAB_BASE_URL"] = (
-            "set" if env.get("PJLAB_BASE_URL", "").strip() else "default"
-        )
-        if not has_key:
-            credential_errors.append(
-                "PJLAB_API_KEY or a non-empty PJLAB_API_KEY_FILE is required"
-            )
     ready = version_ready and not credential_errors
     return {
         "ready": ready,
@@ -90,6 +92,94 @@ def _cli_check(harness: str, env: dict[str, str]) -> dict[str, Any]:
                 )
             )
         ),
+    }
+
+
+def _has_credential(
+    env: dict[str, str],
+    names: tuple[str, ...],
+    file_names: tuple[str, ...],
+) -> bool:
+    for name in names:
+        if env.get(name, "").strip():
+            return True
+    for name in file_names:
+        raw_path = env.get(name, "").strip()
+        if not raw_path:
+            continue
+        path = Path(raw_path).expanduser()
+        if path.is_file() and path.stat().st_size:
+            return True
+    return False
+
+
+def _pi_check(env: dict[str, str]) -> dict[str, Any]:
+    executable = shutil.which("pi", path=env.get("PATH"))
+    if not executable:
+        return {
+            "ready": False,
+            "models": sorted(
+                {
+                    "minimax-m3",
+                    "deepseek-v4-flash",
+                    "deepseek-v4-pro",
+                    "kimi-k3",
+                    "kimi-k3.1-pro",
+                }
+            ),
+            "expected_version": PI_EXPECTED_VERSION,
+            "error": "pi is not installed on PATH",
+        }
+    completed = subprocess.run(
+        [executable, "--version"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=env,
+    )
+    output = (completed.stdout or completed.stderr).strip()
+    version_ready = completed.returncode == 0 and PI_EXPECTED_VERSION in output
+    provider_credentials: dict[str, str] = {}
+    ready_providers: list[str] = []
+    for provider in PI_PROVIDER_IDS:
+        names, file_names = PI_PROVIDER_CREDENTIALS[provider]
+        present = _has_credential(env, names, file_names)
+        provider_credentials[provider] = "set" if present else "missing"
+        if present:
+            ready_providers.append(provider)
+    ready = version_ready and bool(ready_providers)
+    error: str | None = None
+    if not ready:
+        if not version_ready:
+            error = "CLI version does not match the configured pin"
+        else:
+            error = (
+                "one provider credential is required: PJLAB_API_KEY, "
+                "DEEPSEEK_API_KEY, or KIMI_API_KEY/MOONSHOT_API_KEY "
+                "(or their *_FILE variants)"
+            )
+    return {
+        "ready": ready,
+        "models": sorted(
+            {
+                "minimax-m3",
+                "deepseek-v4-flash",
+                "deepseek-v4-pro",
+                "kimi-k3",
+                "kimi-k3.1-pro",
+            }
+        ),
+        "expected_version": PI_EXPECTED_VERSION,
+        "observed_version": output,
+        "executable": str(Path(executable).resolve()),
+        "credentials": provider_credentials,
+        "ready_providers": ready_providers,
+        "base_urls": {
+            provider: pi_provider_base_url(provider, env)
+            for provider in PI_PROVIDER_IDS
+        },
+        "error": error,
     }
 
 
@@ -166,6 +256,8 @@ def main(argv: list[str] | None = None) -> None:
         harness: (
             _dsh_check(env)
             if harness == "deepseek-harness"
+            else _pi_check(env)
+            if harness == "pi"
             else _cli_check(harness, env)
         )
         for harness in selected

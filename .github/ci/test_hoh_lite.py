@@ -1,6 +1,7 @@
 """Public contracts that need no benchmark checkout or provider credentials."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -16,8 +17,21 @@ from gameloop.benchmarks.registry import BenchmarkRegistry
 from gameloop.core.documents import write_json
 from gameloop.core.loop_engine import LoopEngine
 from gameloop.core.reproducibility import build_reproducibility_manifest
-from gameloop.core.roles import default_role_bindings
+from gameloop.core.roles import (
+    GodotMCPAccess,
+    RoleBinding,
+    RoleName,
+    WorkspaceAccess,
+    default_role_bindings,
+)
 from gameloop.core.runtime import GameLoopRuntime
+from gameloop.harnesses.base import HarnessRequest
+from gameloop.harnesses.pi import PiHarness
+from gameloop.harnesses.providers import (
+    build_pi_models_config,
+    pi_provider_base_url,
+    select_pi_provider,
+)
 
 
 class PublicContracts(unittest.TestCase):
@@ -232,6 +246,240 @@ class PublicContracts(unittest.TestCase):
             self.assertTrue(
                 (Path(directory) / "planner" / "planner_prompt.attempt-01.md").is_file()
             )
+
+    def _fake_pi_environment(self, root: Path) -> dict[str, str]:
+        bin_dir = root / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        pi_bin = bin_dir / "pi"
+        pi_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        pi_bin.chmod(0o755)
+        return {
+            "PATH": os.pathsep.join(
+                (str(bin_dir), os.environ.get("PATH", ""))
+            ).rstrip(os.pathsep)
+        }
+
+    def _pi_request(
+        self,
+        root: Path,
+        model: str,
+        environment: dict[str, str],
+        *,
+        role: RoleName = RoleName.DEVELOPER,
+    ) -> HarnessRequest:
+        workspace = root / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        prompt = root / "prompt.md"
+        prompt.write_text("Build the game.", encoding="utf-8")
+        output = root / "attempt" / "raw_output.md"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        binding = RoleBinding(
+            role=role,
+            harness="pi",
+            model=model,
+            reasoning_effort="high",
+            workspace_access=(
+                WorkspaceAccess.READ_WRITE
+                if role is RoleName.DEVELOPER
+                else WorkspaceAccess.READ_ONLY
+            ),
+            godot_mcp=GodotMCPAccess.DISABLED,
+        )
+        return HarnessRequest(
+            binding=binding,
+            workspace=workspace,
+            prompt_path=prompt,
+            output_path=output,
+            environment=environment,
+        )
+
+    def test_pi_provider_selection_and_base_urls(self) -> None:
+        self.assertEqual(select_pi_provider("minimax-m3", {}), "pjlab")
+        self.assertEqual(select_pi_provider("deepseek-v4-flash", {}), "deepseek")
+        self.assertEqual(select_pi_provider("kimi-k3", {}), "kimi")
+        self.assertEqual(select_pi_provider("k3.1-pro", {}), "kimi")
+        self.assertEqual(
+            select_pi_provider(
+                "custom-model", {"GAMELOOP_PI_PROVIDER": "moonshot"}
+            ),
+            "kimi",
+        )
+        with self.assertRaises(ValueError):
+            select_pi_provider("custom-model", {})
+        with self.assertRaises(ValueError):
+            select_pi_provider("kimi-k3", {"GAMELOOP_PI_PROVIDER": "unknown"})
+        self.assertEqual(
+            pi_provider_base_url("deepseek", {}), "https://api.deepseek.com"
+        )
+        self.assertEqual(
+            pi_provider_base_url(
+                "kimi", {"KIMI_BASE_URL": "https://example.test/v1/"}
+            ),
+            "https://example.test/v1",
+        )
+        self.assertEqual(
+            pi_provider_base_url(
+                "kimi",
+                {
+                    "MOONSHOT_API_KEY": "secret",
+                    "MOONSHOT_BASE_URL": "https://api.moonshot.ai/v1/",
+                },
+            ),
+            "https://api.moonshot.ai/v1",
+        )
+
+    def test_pi_models_config_builds_provider_routes(self) -> None:
+        deepseek = build_pi_models_config(
+            "deepseek", "deepseek-v4-flash", {}
+        )
+        provider = deepseek["providers"]["deepseek"]
+        self.assertEqual(provider["baseUrl"], "https://api.deepseek.com")
+        self.assertEqual(provider["api"], "openai-completions")
+        self.assertEqual(provider["apiKey"], "$DEEPSEEK_API_KEY")
+        flash = next(
+            item
+            for item in provider["models"]
+            if item["id"] == "deepseek-v4-flash"
+        )
+        self.assertTrue(flash["reasoning"])
+        self.assertEqual(flash["compat"]["thinkingFormat"], "deepseek")
+
+        kimi = build_pi_models_config(
+            "kimi",
+            "custom-kimi-model",
+            {
+                "GAMELOOP_PI_CONTEXT_WINDOW": "128000",
+                "GAMELOOP_PI_MODEL_INPUT": "text,image",
+            },
+        )
+        kimi_provider = kimi["providers"]["kimi"]
+        self.assertEqual(kimi_provider["baseUrl"], "https://api.kimi.com/coding/v1")
+        self.assertEqual(kimi_provider["apiKey"], "$KIMI_API_KEY")
+        custom = next(
+            item
+            for item in kimi_provider["models"]
+            if item["id"] == "custom-kimi-model"
+        )
+        self.assertEqual(custom["contextWindow"], 128000)
+        self.assertEqual(custom["input"], ["text", "image"])
+        self.assertEqual(
+            custom["thinkingLevelMap"]["xhigh"], "max"
+        )
+
+    def test_pi_prepare_deepseek_profile(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._fake_pi_environment(root)
+            key_file = root / "deepseek.key"
+            key_file.write_text("secret-deepseek-key\n", encoding="utf-8")
+            env["DEEPSEEK_API_KEY_FILE"] = str(key_file)
+            request = self._pi_request(root, "deepseek-v4-flash", env)
+            prepared = PiHarness().prepare(request)
+            self.assertEqual(prepared.output_mode, "pi-json")
+            provider_index = prepared.command.index("--provider")
+            self.assertEqual(prepared.command[provider_index + 1], "deepseek")
+            model_index = prepared.command.index("--model")
+            self.assertEqual(
+                prepared.command[model_index + 1], "deepseek-v4-flash"
+            )
+            self.assertEqual(
+                prepared.environment["DEEPSEEK_API_KEY"],
+                "secret-deepseek-key",
+            )
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_PROVIDER"],
+                "deepseek",
+            )
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_UPSTREAM"],
+                "https://api.deepseek.com",
+            )
+            config_dir = Path(
+                prepared.environment["PI_CODING_AGENT_DIR"]
+            )
+            models = json.loads((config_dir / "models.json").read_text())
+            self.assertIn("deepseek", models["providers"])
+            settings = json.loads(
+                (config_dir / "settings.json").read_text()
+            )
+            self.assertEqual(settings["defaultProvider"], "deepseek")
+            self.assertEqual(settings["defaultModel"], "deepseek-v4-flash")
+
+    def test_pi_prepare_kimi_profile_accepts_moonshot_key(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._fake_pi_environment(root)
+            env["MOONSHOT_API_KEY"] = "secret-moonshot-key"
+            env["MOONSHOT_BASE_URL"] = "https://api.moonshot.ai/v1"
+            request = self._pi_request(
+                root, "kimi-k3", env, role=RoleName.TESTER
+            )
+            prepared = PiHarness().prepare(request)
+            provider_index = prepared.command.index("--provider")
+            self.assertEqual(prepared.command[provider_index + 1], "kimi")
+            self.assertEqual(
+                prepared.environment["KIMI_API_KEY"], "secret-moonshot-key"
+            )
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_PROVIDER"],
+                "kimi",
+            )
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_UPSTREAM"],
+                "https://api.moonshot.ai/v1",
+            )
+            self.assertIn("--tools", prepared.command)
+            tools_index = prepared.command.index("--tools")
+            self.assertEqual(
+                prepared.command[tools_index + 1], "read,bash,edit,write"
+            )
+            config_dir = Path(
+                prepared.environment["PI_CODING_AGENT_DIR"]
+            )
+            models = json.loads((config_dir / "models.json").read_text())
+            self.assertEqual(
+                models["providers"]["kimi"]["apiKey"], "$KIMI_API_KEY"
+            )
+
+    def test_pi_prepare_keeps_legacy_minimax_profile(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._fake_pi_environment(root)
+            env["PJLAB_API_KEY"] = "secret-pjlab-key"
+            request = self._pi_request(
+                root, "minimax-m3", env, role=RoleName.PLANNER
+            )
+            prepared = PiHarness().prepare(request)
+            provider_index = prepared.command.index("--provider")
+            self.assertEqual(prepared.command[provider_index + 1], "pjlab")
+            self.assertIn("--no-tools", prepared.command)
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_PROVIDER"],
+                "pjlab",
+            )
+            self.assertEqual(
+                prepared.environment["GAMELOOP_OPENAI_BRIDGE_UPSTREAM"],
+                "https://api.pjlab.org.cn/v1",
+            )
+            config_dir = Path(
+                prepared.environment["PI_CODING_AGENT_DIR"]
+            )
+            settings = json.loads(
+                (config_dir / "settings.json").read_text()
+            )
+            self.assertEqual(settings["defaultProvider"], "pjlab")
+            self.assertEqual(settings["defaultModel"], "minimax-m3")
+
+    def test_pi_prepare_requires_selected_provider_credential(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._fake_pi_environment(root)
+            with self.assertRaisesRegex(RuntimeError, "DEEPSEEK_API_KEY"):
+                PiHarness().prepare(
+                    self._pi_request(root, "deepseek-v4-flash", env)
+                )
+            with self.assertRaisesRegex(RuntimeError, "KIMI_API_KEY"):
+                PiHarness().prepare(self._pi_request(root, "kimi-k3", env))
 
 
 if __name__ == "__main__":

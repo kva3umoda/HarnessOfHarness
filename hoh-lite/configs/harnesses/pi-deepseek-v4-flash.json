@@ -1,0 +1,31 @@
+{
+  "task": null,
+  "attempts": 3,
+  "reasoning_effort": "high",
+  "planner_mode": "harness",
+  "llm_tester": true,
+  "tester_policy": "repair-then-next",
+  "external_verifier": true,
+  "warm_start_latest": true,
+  "require_developer_mcp_coverage": false,
+  "roles": {
+    "planner": {
+      "harness": "pi",
+      "model": "deepseek-v4-flash",
+      "workspace_access": "read-only",
+      "tools": {"godot_mcp": "disabled", "godot_docs": true}
+    },
+    "developer": {
+      "harness": "pi",
+      "model": "deepseek-v4-flash",
+      "workspace_access": "read-write",
+      "tools": {"godot_mcp": "disabled", "godot_docs": true}
+    },
+    "tester": {
+      "harness": "pi",
+      "model": "deepseek-v4-flash",
+      "workspace_access": "read-only",
+      "tools": {"godot_mcp": "disabled", "godot_docs": true}
+    }
+  }
+}
