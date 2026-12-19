@@ -24,7 +24,10 @@ EXPECTED = {
     "opencode": ("opencode", "1.14.30", "deepseek-v4-pro"),
 }
 
-PI_EXPECTED_VERSION = "0.80.10"
+# The upstream adapter was written against 0.80.10; the managed Pi installer
+# now ships 1.10.0 with the same non-interactive flags and JSON event shapes.
+PI_SUPPORTED_VERSIONS = ("0.80.10", "1.10.0")
+PI_EXPECTED_VERSION = PI_SUPPORTED_VERSIONS[0]
 PI_PROVIDER_CREDENTIALS = {
     "pjlab": (
         ("PJLAB_API_KEY",),
@@ -128,6 +131,7 @@ def _pi_check(env: dict[str, str]) -> dict[str, Any]:
                 }
             ),
             "expected_version": PI_EXPECTED_VERSION,
+            "supported_versions": list(PI_SUPPORTED_VERSIONS),
             "error": "pi is not installed on PATH",
         }
     completed = subprocess.run(
@@ -139,7 +143,9 @@ def _pi_check(env: dict[str, str]) -> dict[str, Any]:
         env=env,
     )
     output = (completed.stdout or completed.stderr).strip()
-    version_ready = completed.returncode == 0 and PI_EXPECTED_VERSION in output
+    version_ready = completed.returncode == 0 and any(
+        version in output for version in PI_SUPPORTED_VERSIONS
+    )
     provider_credentials: dict[str, str] = {}
     ready_providers: list[str] = []
     for provider in PI_PROVIDER_IDS:
@@ -171,6 +177,7 @@ def _pi_check(env: dict[str, str]) -> dict[str, Any]:
             }
         ),
         "expected_version": PI_EXPECTED_VERSION,
+        "supported_versions": list(PI_SUPPORTED_VERSIONS),
         "observed_version": output,
         "executable": str(Path(executable).resolve()),
         "credentials": provider_credentials,

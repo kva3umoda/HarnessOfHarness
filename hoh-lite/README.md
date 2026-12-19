@@ -53,9 +53,13 @@ The `pi` harness supports three provider routes:
 | `deepseek` | `deepseek-v4-flash`, `deepseek-v4-pro`, or any model ID | `DEEPSEEK_API_KEY` / `DEEPSEEK_API_KEY_FILE`, optional `DEEPSEEK_BASE_URL` |
 | `kimi` | `kimi-k3`, `kimi-k3.1-pro`, `kimi-for-coding`, or any model ID | `KIMI_API_KEY` (or `MOONSHOT_API_KEY`) and optional `KIMI_BASE_URL` / `MOONSHOT_BASE_URL` |
 
-Install the pinned Pi CLI:
+Install Pi (the adapter and doctor accept the pinned `0.80.10` release and the
+managed `1.10.0` release):
 
 ```bash
+# Managed installer (currently installs 1.10.0)
+curl -fsSL https://pi.dev/install.sh | sh
+# Or the pinned npm release used by the original paper profile
 npm install -g @mariozechner/pi-coding-agent@0.80.10
 pi --version
 ```

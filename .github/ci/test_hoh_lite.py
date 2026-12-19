@@ -26,6 +26,7 @@ from gameloop.core.roles import (
 )
 from gameloop.core.runtime import GameLoopRuntime
 from gameloop.harnesses.base import HarnessRequest
+from gameloop.harnesses.doctor import _pi_check
 from gameloop.harnesses.pi import PiHarness
 from gameloop.harnesses.providers import (
     build_pi_models_config,
@@ -480,6 +481,23 @@ class PublicContracts(unittest.TestCase):
                 )
             with self.assertRaisesRegex(RuntimeError, "KIMI_API_KEY"):
                 PiHarness().prepare(self._pi_request(root, "kimi-k3", env))
+
+    def test_pi_doctor_accepts_managed_release(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._fake_pi_environment(root)
+            pi_bin = Path(env["PATH"].split(os.pathsep)[0]) / "pi"
+            pi_bin.write_text("#!/bin/sh\necho 1.10.0\n", encoding="utf-8")
+            report = _pi_check(env)
+            self.assertFalse(report["ready"])
+            self.assertIn("provider credential", report["error"])
+            env["DEEPSEEK_API_KEY"] = "secret"
+            report = _pi_check(env)
+            self.assertTrue(report["ready"])
+            self.assertEqual(report["observed_version"], "1.10.0")
+            self.assertIn("1.10.0", report["supported_versions"])
+            self.assertEqual(report["ready_providers"], ["deepseek"])
+            self.assertNotIn("secret", json.dumps(report))
 
 
 if __name__ == "__main__":
